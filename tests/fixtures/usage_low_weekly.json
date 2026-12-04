@@ -1,0 +1,22 @@
+{
+  "command": {
+    "data": {
+      "groups": [
+        {
+          "id": "gemini",
+          "buckets": [
+            {"id": "gemini-weekly", "remaining_fraction": 0.064},
+            {"id": "gemini-5h", "remaining_fraction": 0.973}
+          ]
+        },
+        {
+          "id": "3p",
+          "buckets": [
+            {"id": "3p-weekly", "remaining_fraction": 0.0},
+            {"id": "3p-5h", "remaining_fraction": 0.5, "disabled": true}
+          ]
+        }
+      ]
+    }
+  }
+}

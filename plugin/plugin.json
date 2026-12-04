@@ -1,0 +1,18 @@
+{
+  "name": "hybrid-swarm",
+  "displayName": "Hybrid Swarm & Model Delegation",
+  "version": "0.1.0",
+  "description": "Multi-provider Antigravity swarms, isolated coding offload, cross-model code review, and provider-agnostic delegation (Claude CLI and OpenAI-compatible local LLMs) with quota-aware routing.",
+  "author": {
+    "name": "jkuepker",
+    "url": "https://github.com/jkuepker"
+  },
+  "homepage": "https://github.com/jkuepker/antigravity-hybrid-swarm",
+  "repository": "https://github.com/jkuepker/antigravity-hybrid-swarm",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Run /hybrid-swarm to implement and cross-review this feature across providers",
+    "Run /cross-review to get an independent second opinion on my current git diff",
+    "Run /offload to implement this task in an isolated worktree and review the diff"
+  ]
+}

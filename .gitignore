@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# OS / Editor
+.DS_Store
+*.swp
+*.swo
+
+# Local caches / worktrees
+.worktrees/
+.cache/
