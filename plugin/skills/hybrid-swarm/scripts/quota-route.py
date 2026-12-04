@@ -168,7 +168,17 @@ def build_summary(result):
         lines.append("- **Antigravity usage:** unavailable")
     if result["providers_checked"]:
         ready = result["ready_providers"]
-        lines.append("- **Ready providers:** %s" % (", ".join(ready) if ready else "none"))
+        providers = result.get("providers") or {}
+        labels = []
+        for name in ready:
+            p_info = providers.get(name) if isinstance(providers, dict) else None
+            details = p_info.get("details") if isinstance(p_info, dict) else None
+            sub = details.get("ready_profiles") if isinstance(details, dict) else None
+            if isinstance(sub, list) and sub:
+                labels.append("%s (%s)" % (name, ", ".join(str(x) for x in sub)))
+            else:
+                labels.append(name)
+        lines.append("- **Ready providers:** %s" % (", ".join(labels) if labels else "none"))
     else:
         lines.append("- **Ready providers:** unknown (checks skipped or failed)")
     lines.append("- **Recommended posture:** `%s`%s" % (

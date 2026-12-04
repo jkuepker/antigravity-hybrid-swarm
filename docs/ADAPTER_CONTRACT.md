@@ -51,11 +51,12 @@ Dispatcher-only commands: `run.sh --list-providers [--json]` and
 | `MODEL_DELEGATE_DEFAULT_PROVIDER` | dispatcher | Default `--provider` (default `claude`). |
 | `MODEL_DELEGATE_SESSION_DIR` | local | Session store (default `${XDG_CACHE_HOME:-$HOME/.cache}/hybrid-swarm/sessions/local`). |
 | `CLAUDE_BIN` | claude | Path to the `claude` binary (default `claude`). |
-| `LOCAL_LLM_BASE_URL` | local | OpenAI-compatible base URL, e.g. `http://127.0.0.1:8000/v1` (required). |
-| `LOCAL_LLM_MODEL` | local | Model id (else `--model`, else first from `/models`). |
-| `LOCAL_LLM_API_KEY` | local | Optional bearer token. |
-| `LOCAL_LLM_TIMEOUT` | local | Request timeout seconds (default `300`). |
-| `LOCAL_LLM_EDIT_CMD` | local | Optional edit bridge command (see section 6). |
+| `LOCAL_LLM_CONFIG` | local | Path to named multi-endpoint profiles JSON (default `${XDG_CONFIG_HOME:-$HOME/.config}/hybrid-swarm/local.json` if present). |
+| `LOCAL_LLM_BASE_URL` | local | OpenAI-compatible base URL, e.g. `http://127.0.0.1:8000/v1` (required unless configured in `local.json` or passed via `-- --base-url`). |
+| `LOCAL_LLM_MODEL` | local | Model id (else `--model`, profile `model`, or first from `/models`). |
+| `LOCAL_LLM_API_KEY` | local | Optional bearer token (profiles may also specify `api_key_env`). |
+| `LOCAL_LLM_TIMEOUT` | local | Request timeout seconds (default `300`, or profile `timeout`). |
+| `LOCAL_LLM_EDIT_CMD` | local | Optional edit bridge command (or profile `edit_cmd`; see section 6). |
 
 ## 3. Exit codes
 

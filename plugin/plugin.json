@@ -1,7 +1,7 @@
 {
   "name": "hybrid-swarm",
   "displayName": "Hybrid Swarm & Model Delegation",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Multi-provider Antigravity swarms, isolated coding offload, cross-model code review, and provider-agnostic delegation (Claude CLI and OpenAI-compatible local LLMs) with quota-aware routing.",
   "author": {
     "name": "jkuepker",

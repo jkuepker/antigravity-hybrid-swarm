@@ -1,36 +1,18 @@
-# hybrid-swarm plugin
+# hybrid-swarm (Antigravity Plugin)
 
-Multi-provider Antigravity swarms, isolated coding offload, cross-model review,
-and provider-agnostic delegation with quota-aware routing.
+Bundles four skills for multi-provider swarms and model delegation:
 
-## Skills
+- **`/hybrid-swarm`** — Quota-aware multi-provider `/swarm` coordinator with cross-model review and automatic rate-limit failover.
+- **`/offload`** — Single-task coding delegation inside an isolated `.worktrees/<task>/` git worktree.
+- **`/cross-review`** — Read-only cross-model code review or architectural second opinion.
+- **`model-delegate`** — Provider-agnostic CLI dispatcher (`claude` OAuth CLI and `local` OpenAI-compatible servers, including multi-endpoint named profiles via `~/.config/hybrid-swarm/local.json`).
 
-| Skill | Purpose |
-| :--- | :--- |
-| `hybrid-swarm` | `/hybrid-swarm` coordinator; `scripts/quota-route.py` picks the posture |
-| `offload` | One coding task in an isolated git worktree, then review |
-| `cross-review` | Read-only second opinion from another model |
-| `model-delegate` | Dispatcher for the `claude` and `local` providers |
+## Quick Setup
 
-## Install
-
-```bash
-agy plugin install ./plugin
-```
-
-## Providers
-
-- `claude`: local `claude` CLI, Pro/Max OAuth (`claude auth login`).
-- `local`: OpenAI-compatible endpoint via `LOCAL_LLM_BASE_URL` (optional
-  `LOCAL_LLM_MODEL`, `LOCAL_LLM_API_KEY`).
-
-Check readiness: `skills/model-delegate/scripts/run.sh --check --all --json`.
-
-## Quota router
-
-```bash
-python3 skills/hybrid-swarm/scripts/quota-route.py [--override <posture>] [--json]
-```
-
-See the repository `README.md` and `docs/` for development, testing, adapter
-contract, and migration details.
+- **Claude CLI:** Sign in via `claude auth login` (OAuth subscription; `ANTHROPIC_API_KEY` is always unset).
+- **Local LLM(s):** Set `LOCAL_LLM_BASE_URL` for a single server, or define multiple named endpoints in `~/.config/hybrid-swarm/local.json`.
+- **Check readiness (0 tokens):**
+  ```bash
+  ./skills/model-delegate/scripts/run.sh --check --all
+  python3 ./skills/hybrid-swarm/scripts/quota-route.py
+  ```

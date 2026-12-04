@@ -1,7 +1,9 @@
 # antigravity-hybrid-swarm
 
 An Antigravity plugin (`hybrid-swarm`) for multi-provider swarms, isolated
-coding offload, cross-model review, and quota-aware routing.
+coding offload, cross-model review, and quota-aware routing across native
+Antigravity models, Claude Code OAuth CLI, and one or more OpenAI-compatible
+local LLM servers.
 
 ## Features
 
@@ -12,8 +14,8 @@ coding offload, cross-model review, and quota-aware routing.
   an isolated `.worktrees/<task>/` git worktree, then review the diff.
 - **`/cross-review`**: read-only second opinion from another model family.
 - **`model-delegate`**: provider-agnostic dispatcher (`claude`, `local`) with a
-  normalized `--json` envelope, structured exit codes, and zero-token
-  `--check` readiness probes.
+  normalized `--json` envelope, structured exit codes, named multi-endpoint
+  local profiles, and zero-token `--check` readiness probes.
 - **Quota router**: `quota-route.py` combines `agy usage --json` with provider
   readiness to recommend a posture, using zero LLM tokens.
 
@@ -31,31 +33,88 @@ agy plugin validate --strict ./plugin
 Already have loose skills in `~/.gemini/config/skills/`? See
 [docs/MIGRATION.md](docs/MIGRATION.md).
 
-## Development workflow
+## Quick Start
 
+### In Antigravity Chat (Slash Commands)
+
+| Command | When to use | Example prompt |
+| :--- | :--- | :--- |
+| **`/hybrid-swarm`** | Multi-file feature or parallelizable work with cross-model review | `/hybrid-swarm implement OAuth refresh and unit tests, then cross-review` |
+| **`/offload`** | One self-contained coding task delegated in an isolated `.worktrees/<task>/` branch, then reviewed by Antigravity | `/offload refactor parser.py to stream JSONL and add tests` |
+| **`/cross-review`** | Read-only second opinion on a diff, PR, or architecture question (defaults to Claude Opus) | `/cross-review check my current git diff for race conditions and edge cases` |
+
+### Controlling Quota Posture & Providers
+
+- **Automatic (default):** `/hybrid-swarm` runs `quota-route.py` (0 LLM tokens):
+  - Gemini effective quota `< 20%` -> **`offload-heavy`** (delegated workers author via thin Gemini wrappers; Gemini reviews)
+  - Gemini effective quota `>= 20%` -> **`balanced`** (mixes best-fit native + delegated providers)
+  - No external/local providers ready -> **`native-heavy`** (native Antigravity workers)
+- **Manual override:** State it in your prompt:
+  - `/hybrid-swarm (offload-heavy) ...` — conserve Gemini quota
+  - `/hybrid-swarm (native-heavy) ...` — conserve external provider quota
+  - `/hybrid-swarm (balanced) ...` — split across both
+  - `/cross-review using local provider (deep) ...` — target a specific local profile
+
+## Provider Setup
+
+### Claude CLI (`--provider claude`, default)
+Install the local `claude` CLI and sign in with your Claude Pro/Max OAuth
+subscription (`claude auth login`). The adapter always runs with
+`env -u ANTHROPIC_API_KEY`, `--permission-prompts none`, and `--safe-mode` by
+default, and never passes `--bare`.
+
+### Local OpenAI-Compatible Servers (`--provider local`)
+Works with oMLX, vLLM, llama.cpp, SGLang, LM Studio, Ollama `/v1`, or a LiteLLM
+gateway.
+
+**Single server (env vars):**
 ```bash
-./scripts/dev-link.sh            # symlink ./plugin into the Antigravity plugins dir
-./scripts/dev-link.sh --dry-run  # preview
-./scripts/dev-link.sh --unlink   # remove the symlink
+export LOCAL_LLM_BASE_URL=http://127.0.0.1:8000/v1
+export LOCAL_LLM_MODEL=my-model        # optional; auto-discovers first model from /models
+export LOCAL_LLM_API_KEY=...           # optional
 ```
 
-## Provider setup
+**Multiple local servers / models (named profiles):**
+Create `~/.config/hybrid-swarm/local.json` (or point `LOCAL_LLM_CONFIG` at a
+JSON file):
 
-- **claude:** install the `claude` CLI and log in with your Pro/Max OAuth
-  account (`claude auth login`). The adapter unsets `ANTHROPIC_API_KEY` and never
-  uses `--bare`.
-- **local (OpenAI-compatible):**
-  ```bash
-  export LOCAL_LLM_BASE_URL=http://127.0.0.1:8000/v1
-  export LOCAL_LLM_MODEL=my-model        # optional
-  export LOCAL_LLM_API_KEY=...           # optional
-  ```
-  Works with oMLX, vLLM, llama.cpp, SGLang, LM Studio, and Ollama `/v1`.
-- Check readiness without spending tokens:
-  `plugin/skills/model-delegate/scripts/run.sh --check --all --json`.
-- Adding providers: [docs/ADAPTER_CONTRACT.md](docs/ADAPTER_CONTRACT.md).
+```json
+{
+  "default": "fast",
+  "profiles": {
+    "fast": {
+      "base_url": "http://127.0.0.1:8000/v1",
+      "model": "qwen3-32b",
+      "description": "Fast local model for boilerplate and quick reviews"
+    },
+    "deep": {
+      "base_url": "http://127.0.0.1:8001/v1",
+      "model": "deepseek-r1-70b",
+      "api_key_env": "DEEP_LOCAL_API_KEY",
+      "timeout": 600,
+      "description": "Large reasoning model for hard reviews"
+    }
+  }
+}
+```
 
-## Quota router
+Select a profile by name with `--model <profile>` (or `-- --profile <name>` if
+you also want to override `--model <raw-id>` on that server), or override the
+endpoint ad-hoc with `-- --base-url <url>`:
+
+```bash
+# Check all configured providers and local profiles (0 tokens)
+plugin/skills/model-delegate/scripts/run.sh --check --all
+
+# Route directly to a named profile
+plugin/skills/model-delegate/scripts/run.sh \
+  --provider local --model deep --mode review --cwd . \
+  -p "Check the diff for bugs" -- --git-diff
+```
+
+- Adding new providers: [docs/ADAPTER_CONTRACT.md](docs/ADAPTER_CONTRACT.md).
+
+## Quota Router
 
 ```bash
 python3 plugin/skills/hybrid-swarm/scripts/quota-route.py              # Markdown summary
@@ -69,12 +128,14 @@ otherwise Gemini effective quota below the threshold (default `0.20`) ->
 `offload-heavy`; otherwise `balanced`. Missing or malformed `agy` output
 degrades with a warning instead of failing.
 
-## Testing
+## Development Workflow & Testing
 
 ```bash
-./scripts/test.sh
+./scripts/dev-link.sh            # symlink ./plugin into ~/.gemini/config/plugins/hybrid-swarm
+./scripts/dev-link.sh --dry-run  # preview
+./scripts/dev-link.sh --unlink   # remove the symlink
+
+./scripts/test.sh                # bash -n + offline unittest + agy plugin validate --strict ./plugin
 ```
 
-Runs `bash -n` on all shell scripts, the offline `unittest` suite (no live LLMs
-or live `agy usage`), and `agy plugin validate --strict ./plugin`. See
-[AGENTS.md](AGENTS.md) for repo guardrails.
+See [AGENTS.md](AGENTS.md) for repo guardrails.

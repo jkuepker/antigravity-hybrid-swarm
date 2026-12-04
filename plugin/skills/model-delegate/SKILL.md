@@ -26,7 +26,7 @@ Dispatcher: `./scripts/run.sh` (list with `./scripts/run.sh --list-providers [--
 | Provider (`--provider`) | Backend & Quota | Models | Notes |
 | :--- | :--- | :--- | :--- |
 | `claude` *(default)* | Local `claude` CLI, Claude Pro/Max OAuth subscription | `sonnet` (coding), `opus` (review/hard design) | Runs with `env -u ANTHROPIC_API_KEY`, `--permission-prompts none`, `--safe-mode` by default (`--full-env` opts in to MCP/plugins/`CLAUDE.md`); never uses `--bare`. Supports `ask`, `review`, `edit`. |
-| `local` | Any OpenAI-compatible server (oMLX, vLLM, llama.cpp, SGLang, LM Studio, Ollama `/v1`) | `LOCAL_LLM_MODEL`, `--model`, or first model from `/v1/models` | Needs `LOCAL_LLM_BASE_URL` (optional `LOCAL_LLM_API_KEY`, `LOCAL_LLM_TIMEOUT`). `edit` returns exit `13` unless an edit bridge is configured. `review` can attach context via `-- --context-file <relpath>` / `-- --git-diff [<rev>]`. |
+| `local` | Any OpenAI-compatible server (oMLX, vLLM, llama.cpp, SGLang, LM Studio, Ollama `/v1`) | Profile name from `~/.config/hybrid-swarm/local.json`, `LOCAL_LLM_MODEL`, `--model`, or first model from `/v1/models` | Supports single server (`LOCAL_LLM_BASE_URL`) or multiple named endpoints via `~/.config/hybrid-swarm/local.json` (`LOCAL_LLM_CONFIG`), selectable with `--model <profile>` or `-- --profile <name>` (ad-hoc `-- --base-url <url>`). `edit` returns exit `13` unless `LOCAL_LLM_EDIT_CMD` / profile `edit_cmd` is configured. `review` attaches context via `-- --context-file <relpath>` / `-- --git-diff [<rev>]`. |
 
 ## Standard Interface (`run.sh`)
 

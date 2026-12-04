@@ -92,6 +92,7 @@ class Base(unittest.TestCase):
         e = {k: v for k, v in os.environ.items()
              if not k.startswith(("LOCAL_LLM_", "MODEL_DELEGATE_"))}
         e["MODEL_DELEGATE_SESSION_DIR"] = str(self.sessdir)
+        e["XDG_CONFIG_HOME"] = str(self.tmp / "xdg-config")
         if with_base:
             e["LOCAL_LLM_BASE_URL"] = self.srv.base_url
         e.update(env or {})
@@ -363,6 +364,146 @@ class EditTests(Base):
         self.assertEqual(r.returncode, 2)
         self.assertEqual(r.stdout.strip(), "")
         self.assertTrue(r.stderr.strip())
+
+
+class ProfileTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.srv2 = FakeServer()
+        self.srv2.models = ["deep-70b"]
+        self.srv2.reply = "hello from deep"
+        self.addCleanup(self.srv2.close)
+
+    def write_cfg(self, data, path=None):
+        p = path or (self.tmp / "local.json")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(data), encoding="utf-8")
+        return p
+
+    def test_multi_profile_selection_by_model_and_flag(self):
+        cfg = self.write_cfg({
+            "default": "fast",
+            "profiles": {
+                "fast": {"base_url": self.srv.base_url, "model": "fake-model"},
+                "deep": {"base_url": self.srv2.base_url, "model": "deep-70b", "api_key_env": "DEEP_KEY"},
+            },
+        })
+        env = {"LOCAL_LLM_CONFIG": str(cfg), "DEEP_KEY": "deep-secret"}
+        # Default profile when neither --model nor LOCAL_LLM_BASE_URL is set
+        r, out = self.run_json(["--mode", "ask", "-p", "hi"], env=env, with_base=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((out["model"], out["text"]), ("fake-model", "hello from fake"))
+
+        # Shorthand --model <profile> routes to second server + reads api_key_env
+        r, out = self.run_json(["--mode", "ask", "--model", "deep", "-p", "think"], env=env, with_base=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((out["model"], out["text"]), ("deep-70b", "hello from deep"))
+        self.assertEqual(self.srv2.posts()[-1]["headers"]["Authorization"], "Bearer deep-secret")
+
+        # Explicit -- --profile with --model override targets server 1 with custom model id
+        r, out = self.run_json(["--mode", "ask", "--model", "other-model", "-p", "hi", "--", "--profile", "fast"],
+                               env=env, with_base=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(out["model"], "other-model")
+        self.assertEqual(self.srv.posts()[-1]["body"]["model"], "other-model")
+
+    def test_xdg_default_config_discovery_and_env_precedence(self):
+        xdg_cfg = self.tmp / "xdg-config" / "hybrid-swarm" / "local.json"
+        self.write_cfg({
+            "default": "deep",
+            "profiles": {"deep": {"base_url": self.srv2.base_url, "model": "deep-70b"}},
+        }, path=xdg_cfg)
+        # Auto-discovered from XDG_CONFIG_HOME when LOCAL_LLM_BASE_URL is unset
+        r, out = self.run_json(["--mode", "ask", "-p", "hi"], with_base=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(out["text"], "hello from deep")
+        # Explicit LOCAL_LLM_BASE_URL wins over config default
+        r, out = self.run_json(["--mode", "ask", "-p", "hi"], with_base=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(out["text"], "hello from fake")
+
+    def test_multi_profile_check_all_partial_and_none(self):
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        dead_port = s.getsockname()[1]
+        s.close()
+
+        # Both healthy
+        cfg = self.write_cfg({
+            "default": "fast",
+            "profiles": {
+                "fast": {"base_url": self.srv.base_url, "model": "fake-model", "description": "Fast"},
+                "deep": {"base_url": self.srv2.base_url, "model": "deep-70b"},
+            },
+        })
+        r, out = self.run_json(["--check"], env={"LOCAL_LLM_CONFIG": str(cfg)}, with_base=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(out["ready"])
+        self.assertEqual(out["details"]["ready_profiles"], ["deep", "fast"])
+        self.assertEqual(out["details"]["profiles"]["fast"]["description"], "Fast")
+        # Plain text lists each profile
+        r_txt = self.run_helper(["--check"], env={"LOCAL_LLM_CONFIG": str(cfg)}, with_base=False)
+        self.assertEqual(r_txt.returncode, 0)
+        self.assertIn("fast: ready", r_txt.stdout)
+        self.assertIn("deep: ready", r_txt.stdout)
+
+        # Single-profile check
+        r_one, out_one = self.run_json(["--check", "--", "--profile", "deep"],
+                                       env={"LOCAL_LLM_CONFIG": str(cfg)}, with_base=False)
+        self.assertEqual(r_one.returncode, 0)
+        self.assertEqual(out_one["details"]["profile"], "deep")
+        self.assertEqual(out_one["details"]["models"], ["deep-70b"])
+
+        # Partial availability still exits 0 and reports the reachable profile
+        cfg_partial = self.write_cfg({
+            "profiles": {
+                "fast": {"base_url": self.srv.base_url},
+                "dead": {"base_url": "http://127.0.0.1:%d/v1" % dead_port},
+            },
+        })
+        r_p, out_p = self.run_json(["--check"], env={"LOCAL_LLM_CONFIG": str(cfg_partial)}, with_base=False)
+        self.assertEqual(r_p.returncode, 0)
+        self.assertEqual(out_p["details"]["ready_profiles"], ["fast"])
+        self.assertFalse(out_p["details"]["profiles"]["dead"]["ready"])
+        self.assertEqual(out_p["details"]["profiles"]["dead"]["code"], "backend_unavailable")
+
+        # All dead -> exit 12
+        cfg_dead = self.write_cfg({
+            "profiles": {"dead": {"base_url": "http://127.0.0.1:%d/v1" % dead_port}},
+        })
+        r_d, out_d = self.run_json(["--check"], env={"LOCAL_LLM_CONFIG": str(cfg_dead)}, with_base=False)
+        self.assertEqual(r_d.returncode, 12)
+        self.assertFalse(out_d["ready"])
+        self.assertEqual(out_d["code"], "backend_unavailable")
+
+    def test_profile_errors_and_edit_cmd(self):
+        # Missing explicit config -> exit 2
+        r, out = self.run_json(["--check"], env={"LOCAL_LLM_CONFIG": str(self.tmp / "missing.json")}, with_base=False)
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(out["code"], "invalid_args")
+
+        # Multiple profiles with no default -> exit 2 unless selected
+        cfg = self.write_cfg({
+            "profiles": {
+                "a": {"base_url": self.srv.base_url, "edit_cmd": "cat"},
+                "b": {"base_url": self.srv2.base_url},
+            },
+        })
+        env = {"LOCAL_LLM_CONFIG": str(cfg)}
+        r, out = self.run_json(["--mode", "ask", "-p", "hi"], env=env, with_base=False)
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(out["error"]["code"], "invalid_args")
+
+        # Unknown profile -> exit 2
+        r, out = self.run_json(["--mode", "ask", "-p", "hi", "--", "--profile", "ghost"], env=env, with_base=False)
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(out["error"]["code"], "invalid_args")
+
+        # Per-profile edit_cmd runs in edit mode
+        r, out = self.run_json(["--mode", "edit", "--model", "a", "-p", "edit prompt", "--cwd", str(self.work)],
+                               env=env, with_base=False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(out["text"].strip(), "edit prompt")
 
 
 if __name__ == "__main__":

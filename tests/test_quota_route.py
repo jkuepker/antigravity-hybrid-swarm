@@ -143,6 +143,19 @@ class QuotaRouteTests(unittest.TestCase):
         self.assertIn("offload-heavy", proc.stdout)
         self.assertIn("6.4%", proc.stdout)
 
+    def test_summary_shows_local_ready_profiles(self):
+        payload = json.dumps({
+            "ok": True,
+            "ready_providers": ["claude", "local"],
+            "providers": {
+                "claude": {"ready": True, "details": {}},
+                "local": {"ready": True, "details": {"ready_profiles": ["fast", "deep"]}},
+            },
+        })
+        mock = self.mock_run([], raw=payload)
+        r = self.route(fixture("usage_healthy.json"), mock)
+        self.assertIn("local (fast, deep)", r["summary"])
+
 
 if __name__ == "__main__":
     unittest.main()

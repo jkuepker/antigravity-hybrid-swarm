@@ -87,6 +87,7 @@ def build_parser():
 
 def build_extras_parser():
     p = _Parser(prog="local.sh -- ", allow_abbrev=False)
+    p.add_argument("--profile")
     p.add_argument("--base-url")
     p.add_argument("--api-key")
     p.add_argument("--context-file", action="append", default=[])
@@ -95,13 +96,129 @@ def build_extras_parser():
     return p
 
 
-def parse_timeout(value, env_name, default):
-    raw = value if value is not None else os.environ.get(env_name, "")
+def config_path():
+    """Return (Path, explicit_bool) for the optional local profiles config file."""
+    env_cfg = os.environ.get("LOCAL_LLM_CONFIG", "").strip()
+    if env_cfg:
+        return Path(env_cfg), True
+    cfg_home = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return Path(cfg_home) / "hybrid-swarm" / "local.json", False
+
+
+def load_profiles_config():
+    """Load optional local.json -> (path_str_or_None, default_name_or_None, profiles_dict)."""
+    path, explicit = config_path()
+    if not path.is_file():
+        if explicit:
+            raise AdapterError(2, "LOCAL_LLM_CONFIG file not found: %s" % path)
+        return None, None, {}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError) as e:
+        raise AdapterError(2, "invalid local profiles config %s: %s" % (path, e))
+    if not isinstance(raw, dict):
+        raise AdapterError(2, "local profiles config %s must be a JSON object" % path)
+    profiles = raw.get("profiles")
+    if profiles is None:
+        profiles = {}
+    if not isinstance(profiles, dict):
+        raise AdapterError(2, "'profiles' in %s must be a JSON object" % path)
+    cleaned = {}
+    for name, entry in profiles.items():
+        if not isinstance(name, str) or not name.strip() or not isinstance(entry, dict):
+            raise AdapterError(2, "invalid profile entry %r in %s" % (name, path))
+        cleaned[name] = entry
+    default_name = raw.get("default")
+    if default_name is not None:
+        if not isinstance(default_name, str) or default_name not in cleaned:
+            raise AdapterError(2, "default profile %r not found in %s" % (default_name, path))
+    return str(path), default_name, cleaned
+
+
+def _profile_api_key(profile):
+    if not profile:
+        return ""
+    key = profile.get("api_key")
+    if isinstance(key, str) and key:
+        return key
+    key_env = profile.get("api_key_env")
+    if isinstance(key_env, str) and key_env:
+        return os.environ.get(key_env, "")
+    return ""
+
+
+def _validate_base_url(base):
+    base = (base or "").strip().rstrip("/")
+    if not base:
+        raise AdapterError(2, "LOCAL_LLM_BASE_URL is not set (or configure ~/.config/hybrid-swarm/local.json or pass -- --base-url <url>)")
+    if not re.match(r"^https?://[^/\s]+", base):
+        raise AdapterError(2, "base URL must start with http:// or https://: %s" % base)
+    return base
+
+
+def select_target(args, extras, default_name, profiles):
+    """Resolve effective target settings -> (profile_name, profile_dict, base_url, api_key, model_override)."""
+    selected_name = None
+    profile = None
+    explicit_model = args.model
+
+    if extras.profile is not None:
+        if extras.profile not in profiles:
+            avail = ", ".join(sorted(profiles)) or "none"
+            raise AdapterError(2, "unknown local profile %r (available: %s)" % (extras.profile, avail))
+        selected_name = extras.profile
+        profile = profiles[selected_name]
+    elif args.model and args.model in profiles:
+        selected_name = args.model
+        profile = profiles[selected_name]
+        explicit_model = None
+    elif not extras.base_url and not os.environ.get("LOCAL_LLM_BASE_URL", "").strip() and profiles:
+        if default_name:
+            selected_name = default_name
+            profile = profiles[selected_name]
+        elif len(profiles) == 1:
+            selected_name = next(iter(profiles))
+            profile = profiles[selected_name]
+        else:
+            avail = ", ".join(sorted(profiles))
+            raise AdapterError(
+                2,
+                "multiple local profiles configured (%s); pass --model <profile>, -- --profile <name>, or set 'default' in local.json" % avail,
+            )
+
+    raw_base = (
+        extras.base_url
+        or (profile.get("base_url") if profile and isinstance(profile.get("base_url"), str) else "")
+        or os.environ.get("LOCAL_LLM_BASE_URL", "")
+    )
+    base = _validate_base_url(raw_base)
+
+    if extras.api_key is not None:
+        api_key = extras.api_key
+    elif profile is not None:
+        api_key = _profile_api_key(profile) or os.environ.get("LOCAL_LLM_API_KEY", "")
+    else:
+        api_key = os.environ.get("LOCAL_LLM_API_KEY", "")
+
+    model = (
+        explicit_model
+        or (profile.get("model") if profile and isinstance(profile.get("model"), str) else "")
+        or os.environ.get("LOCAL_LLM_MODEL", "")
+    )
+    return selected_name, profile, base, api_key, model
+
+
+def parse_timeout(value, env_name, default, profile=None):
+    raw = value
+    if raw is None and profile is not None and profile.get("timeout") is not None:
+        raw = profile.get("timeout")
+    if raw is None:
+        raw = os.environ.get(env_name, "")
     if raw in (None, ""):
         return float(default)
     try:
         t = float(raw)
-    except ValueError:
+    except (ValueError, TypeError):
         raise AdapterError(2, "invalid timeout %r" % (raw,))
     if t <= 0:
         raise AdapterError(2, "timeout must be > 0")
@@ -109,13 +226,7 @@ def parse_timeout(value, env_name, default):
 
 
 def resolve_base_url(extras):
-    base = (extras.base_url or os.environ.get("LOCAL_LLM_BASE_URL", "")).strip()
-    if not base:
-        raise AdapterError(2, "LOCAL_LLM_BASE_URL is not set (or pass -- --base-url <url>)")
-    base = base.rstrip("/")
-    if not re.match(r"^https?://[^/\s]+", base):
-        raise AdapterError(2, "base URL must start with http:// or https://: %s" % base)
-    return base
+    return _validate_base_url(extras.base_url or os.environ.get("LOCAL_LLM_BASE_URL", ""))
 
 
 def resolve_api_key(extras):
@@ -327,18 +438,101 @@ def report_error(err, is_check, want_json, state):
 
 # --------------------------------------------------------------------------- commands
 
+def _probe_endpoint(base, api_key, timeout, configured_model=None):
+    """Probe one OpenAI-compatible endpoint -> (ready, exit_code, code, message, models)."""
+    try:
+        valid_base = _validate_base_url(base)
+        models = list_models(valid_base, api_key, timeout)
+    except AdapterError as e:
+        code = ERRORS.get(e.exit_code, ERRORS[1])[0]
+        return False, e.exit_code, code, e.message, []
+    msg = "ready: %d model(s) available at %s" % (len(models), valid_base)
+    if configured_model:
+        msg += " (model: %s)" % configured_model
+    return True, 0, None, msg, models
+
+
 def do_check(args, extras, want_json):
     timeout = parse_timeout(None, "LOCAL_LLM_CHECK_TIMEOUT", 5)
+    cfg_path, default_name, profiles = load_profiles_config()
+
+    single_profile = extras.profile is not None or (args.model is not None and args.model in profiles)
+    has_direct_url = bool(extras.base_url or os.environ.get("LOCAL_LLM_BASE_URL", "").strip())
+
+    # Multi-profile check when local.json defines profiles and no single endpoint/profile was pinned.
+    if profiles and not single_profile and not has_direct_url:
+        results = {}
+        ready_profiles = []
+        first_fail_exit = 12
+        first_fail_code = "backend_unavailable"
+        saw_fail = False
+        for name in sorted(profiles):
+            p = profiles[name]
+            raw_base = p.get("base_url") if isinstance(p.get("base_url"), str) else ""
+            api_key = _profile_api_key(p) or os.environ.get("LOCAL_LLM_API_KEY", "")
+            p_model = p.get("model") if isinstance(p.get("model"), str) and p.get("model") else None
+            ready, rc, code, msg, models = _probe_endpoint(raw_base, api_key, timeout, p_model)
+            entry = {
+                "ready": ready,
+                "base_url": raw_base.strip().rstrip("/") or None,
+                "model": p_model or (models[0] if models else None),
+                "models": models,
+                "code": code,
+                "message": msg,
+            }
+            if isinstance(p.get("description"), str) and p.get("description"):
+                entry["description"] = p["description"]
+            results[name] = entry
+            if ready:
+                ready_profiles.append(name)
+            elif not saw_fail:
+                saw_fail = True
+                first_fail_exit = rc
+                first_fail_code = code
+
+        details = {
+            "config": cfg_path,
+            "default": default_name,
+            "ready_profiles": ready_profiles,
+            "profiles": results,
+        }
+        if ready_profiles:
+            msg = "ready: %d/%d profile(s) available (%s)" % (
+                len(ready_profiles), len(results), ", ".join(ready_profiles),
+            )
+            if want_json:
+                emit_json({"ok": True, "provider": PROVIDER, "ready": True, "code": None,
+                           "message": msg, "details": details})
+            else:
+                print("local: " + msg)
+                for name in sorted(results):
+                    r = results[name]
+                    tag = "ready" if r["ready"] else ("not ready (%s)" % r["code"])
+                    print("  - %s: %s - %s" % (name, tag, r["message"]))
+            return 0
+
+        msg = "no configured local profiles are reachable (%d checked)" % len(results)
+        sys.stderr.write("local: %s\n" % msg)
+        if want_json:
+            emit_json({"ok": False, "provider": PROVIDER, "ready": False, "code": first_fail_code,
+                       "message": msg, "details": details})
+        return first_fail_exit
+
+    # Single-endpoint or single-profile check.
     details = {"base_url": None, "models": []}
     try:
-        base = resolve_base_url(extras)
+        profile_name, _, base, api_key, _ = select_target(args, extras, default_name, profiles)
+        if profile_name:
+            details["profile"] = profile_name
         details["base_url"] = base
-        models = list_models(base, resolve_api_key(extras), timeout)
+        models = list_models(base, api_key, timeout)
     except AdapterError as e:
         e.details = details
         raise
     details["models"] = models
     msg = "ready: %d model(s) available at %s" % (len(models), base)
+    if profile_name:
+        msg = "ready (%s): %d model(s) available at %s" % (profile_name, len(models), base)
     if want_json:
         emit_json({"ok": True, "provider": PROVIDER, "ready": True, "code": None,
                    "message": msg, "details": details})
@@ -366,16 +560,15 @@ def read_prompt(args):
     return text
 
 
-def do_edit(args, extras, state, root, timeout):
-    cmd = os.environ.get("LOCAL_LLM_EDIT_CMD", "").strip()
+def do_edit(args, extras, state, root, timeout, profile, base, api_key, model):
+    p_cmd = profile.get("edit_cmd") if profile and isinstance(profile.get("edit_cmd"), str) else ""
+    cmd = (p_cmd or os.environ.get("LOCAL_LLM_EDIT_CMD", "")).strip()
     if not cmd:
         raise AdapterError(13, NO_EDIT_MESSAGE)
     prompt = read_prompt(args)
-    base = (extras.base_url or os.environ.get("LOCAL_LLM_BASE_URL", "")).strip().rstrip("/")
-    model = args.model or os.environ.get("LOCAL_LLM_MODEL", "")
     if base and not model:
         try:
-            ids = list_models(base, resolve_api_key(extras), parse_timeout(None, "LOCAL_LLM_CHECK_TIMEOUT", 5))
+            ids = list_models(base, api_key, parse_timeout(None, "LOCAL_LLM_CHECK_TIMEOUT", 5))
             model = ids[0] if ids else ""
         except AdapterError:
             model = ""
@@ -383,8 +576,8 @@ def do_edit(args, extras, state, root, timeout):
     env = dict(os.environ)
     env["LOCAL_LLM_BASE_URL"] = base
     env["LOCAL_LLM_MODEL"] = model
-    if extras.api_key is not None:
-        env["LOCAL_LLM_API_KEY"] = extras.api_key
+    if api_key:
+        env["LOCAL_LLM_API_KEY"] = api_key
     try:
         proc = subprocess.run(cmd, shell=True, cwd=str(root), input=prompt, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -407,7 +600,6 @@ def finish(args, state, text, usage, raw):
 
 
 def do_run(args, extras, state):
-    timeout = parse_timeout(args.timeout, "LOCAL_LLM_TIMEOUT", 300)
     root = Path(args.cwd).resolve()
     if not root.is_dir():
         raise AdapterError(2, "--cwd %r is not a directory" % args.cwd)
@@ -415,15 +607,25 @@ def do_run(args, extras, state):
     history = []
     if args.resume is not None:
         history = load_session(args.resume)
+
+    _, default_name, profiles = load_profiles_config()
+
     if args.mode == "edit":
-        return do_edit(args, extras, state, root, timeout)
+        profile_name = None
+        profile = None
+        base = (extras.base_url or os.environ.get("LOCAL_LLM_BASE_URL", "")).strip().rstrip("/")
+        api_key = resolve_api_key(extras)
+        model = args.model or os.environ.get("LOCAL_LLM_MODEL", "")
+        if extras.profile is not None or (args.model and args.model in profiles) or (not base and profiles):
+            profile_name, profile, base, api_key, model = select_target(args, extras, default_name, profiles)
+        timeout = parse_timeout(args.timeout, "LOCAL_LLM_TIMEOUT", 300, profile)
+        return do_edit(args, extras, state, root, timeout, profile, base, api_key, model)
 
     prompt = read_prompt(args)
-    base = resolve_base_url(extras)
-    api_key = resolve_api_key(extras)
+    _, profile, base, api_key, model = select_target(args, extras, default_name, profiles)
+    timeout = parse_timeout(args.timeout, "LOCAL_LLM_TIMEOUT", 300, profile)
     user_msg = build_user_message(prompt, root, extras)
 
-    model = args.model or os.environ.get("LOCAL_LLM_MODEL", "")
     if not model:
         ids = list_models(base, api_key, parse_timeout(None, "LOCAL_LLM_CHECK_TIMEOUT", 5))
         if not ids:

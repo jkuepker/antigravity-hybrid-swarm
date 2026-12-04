@@ -58,10 +58,12 @@ This skill explicitly authorizes you to start and manage a swarm with the
    ```bash
    python3 ./scripts/quota-route.py [--override <posture>] [--json]
    ```
-   It reads `agy usage --json`, runs `run.sh --check --all --json`, and prints
-   the recommended posture, quota percentages, ready providers, and warnings.
-   Use the posture it returns unless the user overrode it. If usage or
-   readiness is unavailable it warns and degrades gracefully; relay the warning.
+   It reads `agy usage --json`, runs `run.sh --check --all --json` (including
+   any named local profiles configured in `~/.config/hybrid-swarm/local.json`),
+   and prints the recommended posture, quota percentages, ready providers (and
+   ready local profiles), and warnings. Use the posture it returns unless the
+   user overrode it. If usage or readiness is unavailable it warns and degrades
+   gracefully; relay the warning.
 2. **Discover native models:** `swarm(action="models")` for the lightest model
    (simple tasks, wrappers) and stronger models (complex work, reviews).
 3. **Initialize UI:** load the `swarm_pane` skill if available and set a short
