@@ -46,7 +46,7 @@ Already have loose skills in `~/.gemini/config/skills/`? See
 ### Controlling Quota Posture & Providers
 
 - **Automatic (default):** `/hybrid-swarm` runs `quota-route.py` (0 LLM tokens):
-  - Gemini effective quota `< 20%` -> **`offload-heavy`** (delegated workers author via thin Gemini wrappers; Gemini reviews)
+  - Gemini effective quota `< 20%` -> **`offload-heavy`** (delegated workers author via thin Gemini Helium wrappers; Gemini reviews)
   - Gemini effective quota `>= 20%` -> **`balanced`** (mixes best-fit native + delegated providers)
   - No external/local providers ready -> **`native-heavy`** (native Antigravity workers)
 - **Manual override:** State it in your prompt:

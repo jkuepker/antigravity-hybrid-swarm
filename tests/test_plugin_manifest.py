@@ -71,6 +71,14 @@ class ManifestTests(unittest.TestCase):
                 for bad in FORBIDDEN:
                     self.assertNotIn(bad, text, "%s contains %s" % (path, bad))
 
+    def test_hybrid_swarm_prefers_gemini_helium(self):
+        path = os.path.join(PLUGIN, "skills", "hybrid-swarm", "SKILL.md")
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("Gemini Helium", text)
+        self.assertIn("gemini-helium-low", text)
+        self.assertNotIn("gemini-4-hydrogen", text)
+
     @unittest.skipUnless(shutil.which("agy"), "agy not installed")
     def test_agy_validate_strict(self):
         proc = subprocess.run(["agy", "plugin", "validate", "--strict", "./plugin"],
