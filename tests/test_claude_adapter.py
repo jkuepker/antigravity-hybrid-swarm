@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import random
 import shutil
 import subprocess
 import tempfile
@@ -17,6 +18,12 @@ NORMALIZER = SCRIPTS / "lib" / "normalize_claude.py"
 MOCK_CLAUDE = r"""#!/usr/bin/env bash
 echo "KEY=${ANTHROPIC_API_KEY-<unset>}" >> "$MOCK_LOG"
 echo "PWD=$(pwd -P)" >> "$MOCK_LOG"
+if [[ "${1:-}" == "--version" ]]; then
+  if [[ -n "${MOCK_VERSION:-}" ]]; then
+    printf '%s\n' "$MOCK_VERSION"
+    exit 0
+  fi
+fi
 if [[ "${1:-}" == "auth" ]]; then
   echo "AUTH $*" >> "$MOCK_LOG"
   case "${MOCK_AUTH:-ok}" in
@@ -65,11 +72,15 @@ class ClaudeAdapterBase(unittest.TestCase):
 
     def run_claude(self, args, stdin="", env_extra=None, script=CLAUDE_SH, bin_path=None):
         env = dict(os.environ)
+        for k in ("HYBRID_SWARM_MODELS_CONFIG", "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                  "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"):
+            env.pop(k, None)
         env.update({
             "CLAUDE_BIN": str(bin_path or self.mock),
             "MOCK_LOG": str(self.log), "MOCK_ARGS": str(self.args_file),
             "MOCK_STDIN": str(self.stdin_file),
             "ANTHROPIC_API_KEY": "sk-should-be-removed",
+            "XDG_CONFIG_HOME": str(self.tmp / "xdg"),
         })
         env.update(env_extra or {})
         return subprocess.run(["bash", str(script)] + args, input=stdin, capture_output=True,
@@ -157,7 +168,7 @@ class TestRun(ClaudeAdapterBase):
         self.assertTrue(data["ok"])
         self.assertEqual(data["provider"], "claude")
         self.assertEqual(data["mode"], "review")
-        self.assertEqual(data["model"], "opus")
+        self.assertEqual(data["model"], "claude-opus-x")
         self.assertEqual(data["session_id"], "sess_1")
         self.assertEqual(data["text"], "hello")
         self.assertEqual(data["usage"], {"input_tokens": 12, "output_tokens": 3, "total_tokens": 15})
@@ -325,6 +336,46 @@ class TestRun(ClaudeAdapterBase):
         self.assertEqual(data["error"]["code"], "backend_unavailable")
         self.assertIn("timed out", data["error"]["message"])
 
+    def test_check_reports_cli_version_and_overrides(self):
+        cfg = self.tmp / "models.json"
+        cfg.write_text(json.dumps({"claude": {"opus": "claude-opus-5-6"}}))
+        r = self.run_claude(
+            ["--check", "--json"],
+            env_extra={"MOCK_VERSION": "2.1.354 (Claude Code)",
+                       "HYBRID_SWARM_MODELS_CONFIG": str(cfg),
+                       "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-5-6"},
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = json.loads(r.stdout)
+        self.assertEqual(data["details"]["cli_version"], "2.1.354")
+        self.assertEqual(data["details"]["model_overrides"],
+                         {"opus": "claude-opus-5-6", "sonnet": "claude-sonnet-5-6"})
+
+    def test_models_json_alias_override_and_env_precedence(self):
+        cfg = self.tmp / "models.json"
+        cfg.write_text(json.dumps({"claude": {"opus": "claude-opus-5-6", "sonnet": "claude-sonnet-5-6"}}))
+        # models.json rewrites --model opus -> claude-opus-5-6
+        r = self.run_claude(["--model", "opus", "--json", "-p", "hi"],
+                            env_extra={"HYBRID_SWARM_MODELS_CONFIG": str(cfg)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        args = self.mock_args()
+        self.assertEqual(args[args.index("--model") + 1], "claude-opus-5-6")
+
+        # Explicit ANTHROPIC_DEFAULT_OPUS_MODEL takes precedence (leaves --model opus for claude CLI)
+        r = self.run_claude(["--model", "opus", "--json", "-p", "hi"],
+                            env_extra={"HYBRID_SWARM_MODELS_CONFIG": str(cfg),
+                                       "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-7"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        args = self.mock_args()
+        self.assertEqual(args[args.index("--model") + 1], "opus")
+
+        # Explicit full model ID is passed through untouched
+        r = self.run_claude(["--model", "claude-opus-5-5", "--json", "-p", "hi"],
+                            env_extra={"HYBRID_SWARM_MODELS_CONFIG": str(cfg)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        args = self.mock_args()
+        self.assertEqual(args[args.index("--model") + 1], "claude-opus-5-5")
+
     def test_non_json_output_is_passed_through(self):
         r = self.run_claude(["--json", "-p", "hi"], env_extra={"MOCK_SCENARIO": "garbage"})
         self.assertEqual(r.returncode, 0)
@@ -389,6 +440,26 @@ class TestNormalizer(unittest.TestCase):
             input=b"x", capture_output=True)
         self.assertEqual(r.returncode, 127)
         self.assertEqual(json.loads(r.stdout)["error"]["code"], "dependency_missing")
+
+    def test_property_canonical_model_selected_across_usage_permutations(self):
+        """Property: concrete canonicalModel matching requested alias wins regardless of dict order."""
+        rng = random.Random(1337)
+        for _ in range(30):
+            entries = [
+                ("claude-haiku-5-5", {"canonicalModel": "claude-haiku-5-5", "inputTokens": 500, "costUSD": 0.001}),
+                ("claude-opus-5-6", {"canonicalModel": "claude-opus-5-6", "inputTokens": 20, "costUSD": 0.05}),
+                ("claude-sonnet-5-6", {"canonicalModel": "claude-sonnet-5-6", "inputTokens": 100, "costUSD": 0.01}),
+            ]
+            rng.shuffle(entries)
+            payload = {"type": "result", "result": "ok", "modelUsage": dict(entries)}
+            env, status = self.n.normalize(0, json.dumps(payload), "", mode="review", model="opus")
+            self.assertEqual(status, 0)
+            self.assertEqual(env["model"], "claude-opus-5-6")
+            env_s, _ = self.n.normalize(0, json.dumps(payload), "", mode="edit", model="sonnet")
+            self.assertEqual(env_s["model"], "claude-sonnet-5-6")
+            # When no model requested, highest cost model wins
+            env_any, _ = self.n.normalize(0, json.dumps(payload), "", mode="ask", model=None)
+            self.assertEqual(env_any["model"], "claude-opus-5-6")
 
 
 class TestTemplate(ClaudeAdapterBase):

@@ -51,6 +51,8 @@ Dispatcher-only commands: `run.sh --list-providers [--json]` and
 | `MODEL_DELEGATE_DEFAULT_PROVIDER` | dispatcher | Default `--provider` (default `claude`). |
 | `MODEL_DELEGATE_SESSION_DIR` | local | Session store (default `${XDG_CACHE_HOME:-$HOME/.cache}/hybrid-swarm/sessions/local`). |
 | `CLAUDE_BIN` | claude | Path to the `claude` binary (default `claude`). |
+| `HYBRID_SWARM_MODELS_CONFIG` | claude, quota-route | Optional path to `models.json` alias/role overrides (default `${XDG_CONFIG_HOME:-$HOME/.config}/hybrid-swarm/models.json` if present). |
+| `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` | claude | Standard Claude CLI alias overrides; take precedence over `models.json` and are surfaced in `--check`. |
 | `LOCAL_LLM_CONFIG` | local | Path to named multi-endpoint profiles JSON (default `${XDG_CONFIG_HOME:-$HOME/.config}/hybrid-swarm/local.json` if present). |
 | `LOCAL_LLM_BASE_URL` | local | OpenAI-compatible base URL, e.g. `http://127.0.0.1:8000/v1` (required unless configured in `local.json` or passed via `-- --base-url`). |
 | `LOCAL_LLM_MODEL` | local | Model id (else `--model`, profile `model`, or first from `/models`). |
@@ -73,7 +75,7 @@ Dispatcher-only commands: `run.sh --list-providers [--json]` and
 
 ## 4. JSON envelope (`--json`)
 
-Success:
+Success (`model` is the concrete canonical model reported by the backend when available, falling back to the requested `--model`):
 
 ```json
 {"ok": true, "provider": "claude", "mode": "review", "model": "opus",

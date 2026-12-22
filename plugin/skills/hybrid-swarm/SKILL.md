@@ -30,9 +30,9 @@ quality** and **quota efficiency** across:
 - **`balanced`:** Route each slice to the best-fit provider (matrix below);
   pair authors with opposite-family reviewers.
 - **`offload-heavy`** *(auto when Gemini effective quota < threshold)*: Primary
-  authoring and heavy reasoning go to delegated workers (hosted on the lightest
-  native wrapper model — prefer `Gemini Helium (Low)` over `Gemini Hydrogen`);
-  keep native models for review and native-only tasks (browser/UI).
+  authoring and heavy reasoning go to delegated workers (hosted on the resolved
+  lightweight native **wrapper** model from `quota-route.py`); keep native
+  models for review and native-only tasks (browser/UI).
 - **`native-heavy`** *(auto when no external provider is ready)*: Native workers
   author; delegated providers only for targeted reviews/second opinions.
 
@@ -43,10 +43,10 @@ phrasing like "low on Gemini", "mostly Claude"), pass it as `--override`.
 
 | Task Type | Best-Fit Route |
 | :--- | :--- |
-| Boilerplate, scaffolding, mechanical refactors, log/test triage | Native Gemini Helium (`Low`/`Medium`) (or fast `local` provider) |
-| Large-context exploration, doc synthesis, frontend/UI + browser testing | Native Gemini Helium (`High`/`XHigh`) |
+| Boilerplate, scaffolding, mechanical refactors, log/test triage | Resolved native **wrapper** / lightweight model (or fast `local` provider) |
+| Large-context exploration, doc synthesis, frontend/UI + browser testing | Resolved native **fast** model (`High`/`XHigh`) |
 | Complex backend or multi-file implementation | Delegated (`--provider claude --model sonnet --mode edit`) |
-| Hard architecture / subtle bug root-cause | Frontier delegated (`--model opus --effort high`) or strongest native (e.g. Gemini Neon / Carbon) |
+| Hard architecture / subtle bug root-cause | Frontier delegated (`--provider claude --model opus --effort high`) or resolved native **frontier** model |
 | **Review & verification** | **Opposite model family from the author** |
 
 ## Coordinator Procedure
@@ -54,27 +54,32 @@ phrasing like "low on Gemini", "mostly Claude"), pass it as `--override`.
 This skill explicitly authorizes you to start and manage a swarm with the
 `swarm` tool.
 
-1. **Route (0 LLM tokens):** run
+1. **Route & discover latest models (0 LLM tokens):** run
    ```bash
    python3 ./scripts/quota-route.py [--override <posture>] [--json]
    ```
-   It reads `agy usage --json`, runs `run.sh --check --all --json` (including
-   any named local profiles configured in `~/.config/hybrid-swarm/local.json`),
-   and prints the recommended posture, quota percentages, ready providers (and
-   ready local profiles), and warnings. Use the posture it returns unless the
-   user overrode it. If usage or readiness is unavailable it warns and degrades
-   gracefully; relay the warning.
-2. **Discover native models:** call `swarm(action="models")` and prefer
-   **Gemini Helium** over **Gemini Hydrogen** whenever available:
-   - **Delegated wrappers & simple tasks:** `Gemini Helium (Low)`
-     (`gemini-helium-low`; fall back to `Gemini Helium (Medium)` or the
-     lightest available native model if Helium is unavailable).
-   - **Fast native coding, exploration & general workers:** `Gemini Helium`
-     (`High` or `XHigh`, e.g. `gemini-helium-high` / `gemini-helium-xhigh`).
-   - **Frontier reasoning, hard design & cross-model reviews:** strongest
-     native Gemini (e.g. `Gemini Neon` / `Gemini Carbon`) or `Gemini Helium
-     (XHigh)`.
-   Do **not** pick `Gemini Hydrogen` when `Gemini Helium` is listed.
+   It reads `agy usage --json`, queries live native models from `agy models`,
+   runs `run.sh --check --all --json` (including `claude` CLI version/overrides
+   and any named local profiles in `~/.config/hybrid-swarm/local.json`), and
+   prints the recommended posture, quota percentages, ready providers, **resolved
+   latest native models** (`wrapper`, `fast`, `frontier`, plus native 3P models
+   if listed), and warnings. Use the posture and resolved models it returns
+   unless the user overrode them. If usage, model discovery, or readiness is
+   unavailable it warns and degrades gracefully; relay the warning.
+2. **Confirm live native models:** call `swarm(action="models")` and map each
+   worker role to the latest model resolved by `quota-route.py` (never hardcode
+   stale model versions or legacy codenames):
+   - **Delegated wrappers & simple tasks:** resolved **wrapper** model (lowest
+     effort of the newest fast Gemini family listed by `agy models`).
+   - **Fast native coding, exploration & general workers:** resolved **fast**
+     model (`High` or `XHigh` of the newest fast Gemini family).
+   - **Frontier reasoning, hard design & cross-model reviews:** resolved
+     **frontier** model (`High` or `XHigh` of the top frontier Gemini family).
+   - **Delegated Claude models:** always pass unversioned aliases (`sonnet`,
+     `opus`, `haiku`) so `claude` CLI resolves the latest release automatically
+     (or applies user overrides from `ANTHROPIC_DEFAULT_*_MODEL` /
+     `~/.config/hybrid-swarm/models.json`). Inspect the resolved canonical
+     `model` field in `--json` output if verifying the exact version that ran.
 3. **Initialize UI:** load the `swarm_pane` skill if available and set a short
    `swarm(action="title", ...)`.
 4. **Plan & announce:** partition work into non-overlapping file/module slices.
@@ -82,8 +87,7 @@ This skill explicitly authorizes you to start and manage a swarm with the
    provider owns each slice.
 5. **Spawn with right-sized workspaces:** authors -> `workspace: "share"`;
    readers/reviewers -> `workspace: "inherit"`; delegated wrappers -> pinned to
-   `Gemini Helium (Low)` (`gemini-helium-low`, or lightest available native
-   model) using the brief below.
+   the resolved **wrapper** model using the brief below.
 6. **Enforce cross-model review:** pair each author with a different
    family/provider whenever possible.
 7. **Iterate via `--resume`:** wrappers save `session_id` from
@@ -96,8 +100,8 @@ This skill explicitly authorizes you to start and manage a swarm with the
      provider needs human re-authentication, and reroute remaining work.
    - `unsupported_capability` (13) / `dependency_missing` (127): reroute.
    - If a native worker hits quota limits, downgrade it with
-     `swarm(action="model", ...)` (e.g. to `Gemini Helium (Low)` /
-     `Gemini Helium (Medium)`) and shift authoring to delegated wrappers.
+     `swarm(action="model", ...)` to the resolved **wrapper** model and shift
+     authoring to delegated wrappers.
 9. **Land before killing:** merge/apply every `"share"` worker's work and verify
    tests before `swarm(action="kill", ...)`.
 

@@ -16,8 +16,9 @@ local LLM servers.
 - **`model-delegate`**: provider-agnostic dispatcher (`claude`, `local`) with a
   normalized `--json` envelope, structured exit codes, named multi-endpoint
   local profiles, and zero-token `--check` readiness probes.
-- **Quota router**: `quota-route.py` combines `agy usage --json` with provider
-  readiness to recommend a posture, using zero LLM tokens.
+- **Quota & model router**: `quota-route.py` combines `agy usage --json`, live
+  `agy models` discovery, and provider readiness to recommend a posture and the
+  latest native models per role, using zero LLM tokens.
 
 ## Install
 
@@ -46,9 +47,11 @@ Already have loose skills in `~/.gemini/config/skills/`? See
 ### Controlling Quota Posture & Providers
 
 - **Automatic (default):** `/hybrid-swarm` runs `quota-route.py` (0 LLM tokens):
-  - Gemini effective quota `< 20%` -> **`offload-heavy`** (delegated workers author via thin Gemini Helium wrappers; Gemini reviews)
+  - Gemini effective quota `< 20%` -> **`offload-heavy`** (delegated workers author via thin native wrapper models; native Gemini reviews)
   - Gemini effective quota `>= 20%` -> **`balanced`** (mixes best-fit native + delegated providers)
   - No external/local providers ready -> **`native-heavy`** (native Antigravity workers)
+  - Live model discovery (`agy models`) automatically selects the latest native
+    `wrapper`, `fast`, `frontier`, and native 3P models without hardcoded names.
 - **Manual override:** State it in your prompt:
   - `/hybrid-swarm (offload-heavy) ...` — conserve Gemini quota
   - `/hybrid-swarm (native-heavy) ...` — conserve external provider quota
@@ -62,6 +65,31 @@ Install the local `claude` CLI and sign in with your Claude Pro/Max OAuth
 subscription (`claude auth login`). The adapter always runs with
 `env -u ANTHROPIC_API_KEY`, `--permission-prompts none`, and `--safe-mode` by
 default, and never passes `--bare`.
+
+**Staying on the latest Claude models automatically:**
+- Skills always pass unversioned aliases (`--model opus`, `--model sonnet`),
+  which `claude` CLI maps to the latest model in each tier. Keep `claude` up to
+  date with `claude update` so aliases advance automatically on new releases.
+- Every `--json` response reports the concrete canonical model that actually ran
+  (e.g. `claude-opus-5-6`), and `--check` surfaces the installed `claude` CLI
+  version and any active overrides.
+- For day-0 model launches before a `claude` CLI update lands (or custom role
+  pins), set `ANTHROPIC_DEFAULT_OPUS_MODEL` / `ANTHROPIC_DEFAULT_SONNET_MODEL`,
+  or create `~/.config/hybrid-swarm/models.json` (`HYBRID_SWARM_MODELS_CONFIG`):
+
+```json
+{
+  "claude": {
+    "opus": "claude-opus-5-6",
+    "sonnet": "claude-sonnet-5-6"
+  },
+  "native": {
+    "wrapper": "gemini-helium-low"
+  }
+}
+```
+Precedence: explicit `--model <id>` > `ANTHROPIC_DEFAULT_*_MODEL` env var >
+`models.json` > live `claude` CLI alias / `agy models` auto-discovery.
 
 ### Local OpenAI-Compatible Servers (`--provider local`)
 Works with oMLX, vLLM, llama.cpp, SGLang, LM Studio, Ollama `/v1`, or a LiteLLM

@@ -125,7 +125,7 @@ if [[ "$do_check" == true ]]; then
     md_emit_check "$PROVIDER" false dependency_missing "'${CLAUDE_BIN}' CLI not found in PATH" "$output_json"
     exit 127
   fi
-  check_flags=()
+  check_flags=(--claude-bin "$bin_path")
   [[ "$output_json" == true ]] && check_flags+=(--json)
   rc=0
   python3 "${LIB_DIR}/normalize_claude.py" check ${check_flags[@]+"${check_flags[@]}"} \
